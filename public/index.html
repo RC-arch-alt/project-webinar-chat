@@ -1,0 +1,170 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Webinar Chat</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, sans-serif; }
+    body { margin: 0; background: #0b141a; color: #e9edef; display: flex; flex-direction: column; height: 100vh; }
+    header, footer { background: #202c33; padding: 10px 14px; display: flex; gap: 8px; align-items: center; }
+    header { justify-content: space-between; border-bottom: 1px solid #2a3942; }
+    .badge { background: #00a884; color: #0b141a; font-weight: 800; padding: 3px 10px; border-radius: 999px; font-size: 12px; }
+    button { background: #00a884; color: #0b141a; border: none; padding: 7px 12px; border-radius: 8px; font-weight: 700; cursor: pointer; }
+    button.sec { background: #2a3942; color: #e9edef; }
+    button.del { background: #3b1d1d; color: #ff8a80; border: 1px solid #ea4335; font-size: 11px; padding: 2px 8px; }
+    #host-stage { background: #16242b; border-bottom: 3px solid #00a884; padding: 10px 14px; max-height: 42vh; overflow-y: auto; }
+    .bar-title { font-size: 12px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .card { background: #202c33; border-left: 4px solid #00a884; padding: 9px 12px; border-radius: 8px; margin-bottom: 7px; }
+    .meta { font-size: 11px; color: #00a884; font-weight: 700; display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+    .media { margin-top: 6px; max-width: 100%; max-height: 200px; border-radius: 8px; display: block; }
+    #queue-bar { background: #18262e; padding: 7px 14px; border-bottom: 1px solid #2a3942; color: #f5b041; font-size: 12px; font-weight: 800; display: flex; justify-content: space-between; }
+    .pill { background: #f5b041; color: #0b141a; padding: 1px 8px; border-radius: 999px; margin-left: 6px; }
+    #chat { flex: 1; padding: 12px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; border-left: 4px solid #f5b041; background: #0d171e; }
+    .msg { background: #202c33; padding: 8px 12px; border-radius: 10px; max-width: 82%; }
+    .msg-top { font-size: 11px; color: #aebac1; display: flex; justify-content: space-between; margin-bottom: 3px; }
+    .pin { font-size: 10px; padding: 2px 6px; background: #f5b041; color: #0b141a; margin-left: 8px; }
+    input { background: #2a3942; border: none; color: #e9edef; padding: 9px 11px; border-radius: 8px; outline: none; }
+    #name { width: 130px; }
+    #text { flex: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>Project Webinar Chat</strong> <span id="role" class="badge">Attendee</span></div>
+    <button id="loginBtn" class="sec">Host Login</button>
+  </header>
+
+  <section id="host-stage">
+    <div class="bar-title" style="color:#00a884;">
+      <span>HOST STAGE (Pinned Above)</span>
+      <div id="hostCtrls" style="display:none; gap:6px;">
+        <button id="lockBtn" class="sec">Lock Chat</button>
+        <button id="clearBtn" class="sec">Clear All</button>
+      </div>
+    </div>
+    <div id="stageList"><div id="empty" style="color:#8696a0;font-size:13px;">Waiting for live Host messages, photos, or videos...</div></div>
+  </section>
+
+  <div id="queue-bar">
+    <span>GENERAL AUDIENCE QUEUE <span id="qCount" class="pill">0 Live</span></span>
+    <span id="qStatus" style="color:#00a884;">OPEN</span>
+  </div>
+
+  <main id="chat"></main>
+
+  <footer>
+    <input id="name" value="Guest" placeholder="Your name" />
+    <input id="fileInput" type="file" accept="image/*,video/*,audio/*" style="display:none;" />
+    <button id="mediaBtn" class="sec" style="display:none;">+ Photo/Video</button>
+    <input id="text" placeholder="Type a live message..." />
+    <button id="sendBtn">Send</button>
+  </footer>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    var socket = io();
+    var isHost = false, chatOpen = true, pendingMedia = null, count = 0;
+    var stageList = document.getElementById("stageList");
+    var chat = document.getElementById("chat");
+    var textEl = document.getElementById("text");
+    var nameEl = document.getElementById("name");
+    var fileEl = document.getElementById("fileInput");
+    var mediaBtn = document.getElementById("mediaBtn");
+
+    function linkify(s) {
+      return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+              .replace(/(https?:\/\/[^\s]+)/g, '<a href="$1" target="_blank" style="color:#53bdeb;">$1</a>');
+    }
+
+    socket.on("init", function(d) {
+      stageList.innerHTML = '<div id="empty" style="color:#8696a0;font-size:13px;">Waiting for live Host messages, photos, or videos...</div>';
+      chat.innerHTML = ""; count = 0; document.getElementById("qCount").textContent = "0 Live";
+      chatOpen = d.audienceChatOpen; refreshUI();
+    });
+
+    function refreshUI() {
+      var st = document.getElementById("qStatus");
+      if (!isHost && !chatOpen) {
+        textEl.disabled = true; textEl.placeholder = "Host locked audience chat...";
+        st.textContent = "LOCKED"; st.style.color = "#ea4335";
+      } else {
+        textEl.disabled = false;
+        textEl.placeholder = isHost ? "Broadcast to Top Host Stage..." : "Send to General Queue...";
+        st.textContent = "OPEN"; st.style.color = "#00a884";
+      }
+      document.getElementById("lockBtn").textContent = chatOpen ? "Lock Chat" : "Unlock Chat";
+      mediaBtn.style.display = isHost ? "inline-block" : "none";
+    }
+
+    socket.on("new-stage-msg", function(m) {
+      var empty = document.getElementById("empty"); if (empty) empty.remove();
+      var c = document.createElement("div"); c.className = "card"; c.id = "stage-" + m.id;
+      var med = "";
+      if (m.media && m.media.dataUrl) {
+        if (m.media.type.indexOf("image/") === 0) med = '<img class="media" src="' + m.media.dataUrl + '" />';
+        else if (m.media.type.indexOf("video/") === 0) med = '<video class="media" src="' + m.media.dataUrl + '" controls></video>';
+        else if (m.media.type.indexOf("audio/") === 0) med = '<audio style="margin-top:6px;width:100%;" src="' + m.media.dataUrl + '" controls></audio>';
+      }
+      c.innerHTML = '<div class="meta"><span>' + m.sender + ' - ' + m.time + '</span>' +
+        (isHost ? '<button class="del">Delete</button>' : '') + '</div>' +
+        (m.text ? '<div>' + linkify(m.text) + '</div>' : '') + med;
+      if (isHost) c.querySelector(".del").onclick = function() { socket.emit("delete-stage-msg", m.id); };
+      stageList.appendChild(c);
+    });
+
+    socket.on("remove-stage-msg", function(id) {
+      var el = document.getElementById("stage-" + id); if (el) el.remove();
+      if (!stageList.children.length) stageList.innerHTML = '<div id="empty" style="color:#8696a0;font-size:13px;">Waiting for live Host messages, photos, or videos...</div>';
+    });
+
+    socket.on("clear-stage-all", function() {
+      stageList.innerHTML = '<div id="empty" style="color:#8696a0;font-size:13px;">Waiting for live Host messages, photos, or videos...</div>';
+    });
+
+    socket.on("new-general", function(m) {
+      count++; document.getElementById("qCount").textContent = count + " Live";
+      var d = document.createElement("div"); d.className = "msg";
+      d.innerHTML = '<div class="msg-top"><span><strong>' + m.sender + '</strong> - ' + m.time + '</span>' +
+        (isHost ? '<button class="pin">Pin to Stage</button>' : '') + '</div><div>' + linkify(m.text) + '</div>';
+      if (isHost) d.querySelector(".pin").onclick = function() { socket.emit("promote-message", m); };
+      chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
+    });
+
+    socket.on("chat-status", function(s) { chatOpen = s; refreshUI(); });
+
+    document.getElementById("loginBtn").onclick = function() {
+      var pwd = prompt("Enter Host Password:");
+      if (!pwd) return;
+      socket.emit("verify-host", pwd, function(res) {
+        if (res.ok) {
+          isHost = true; document.getElementById("role").textContent = "HOST";
+          nameEl.value = "Director RC"; document.getElementById("hostCtrls").style.display = "flex";
+          refreshUI();
+        } else alert("Wrong Host Password!");
+      });
+    };
+
+    mediaBtn.onclick = function() { fileEl.click(); };
+    fileEl.onchange = function() {
+      var f = fileEl.files[0]; if (!f) return;
+      if (f.size > 15 * 1024 * 1024) { alert("Max 15 MB!"); fileEl.value = ""; return; }
+      var r = new FileReader();
+      r.onload = function() { pendingMedia = { name: f.name, type: f.type, dataUrl: r.result }; mediaBtn.textContent = "Attached: " + f.name; };
+      r.readAsDataURL(f);
+    };
+
+    document.getElementById("lockBtn").onclick = function() { socket.emit("toggle-audience-chat"); };
+    document.getElementById("clearBtn").onclick = function() { socket.emit("clear-stage"); };
+
+    function send() {
+      if (!textEl.value.trim() && !pendingMedia) return;
+      socket.emit("send-message", { name: nameEl.value, text: textEl.value, media: pendingMedia });
+      textEl.value = ""; pendingMedia = null; fileEl.value = ""; mediaBtn.textContent = "+ Photo/Video";
+    }
+
+    document.getElementById("sendBtn").onclick = send;
+    textEl.addEventListener("keydown", function(e) { if (e.key === "Enter") send(); });
+  </script>
+</body>
+</html>

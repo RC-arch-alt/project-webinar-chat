@@ -1,86 +1,82 @@
 ﻿const express = require("express");
-const http = require("http");
-const { Server } = require("socket.io");
 const path = require("path");
 
 const app = express();
-const server = http.createServer(app);
-// Allow up to 20MB payloads so Host can share photos & short videos live
-const io = new Server(server, {
-  maxHttpBufferSize: 20 * 1024 * 1024
-});
-
-const HOST_PASSWORD = process.env.HOST_PASSWORD || "thevisioncrew@1";
-let audienceChatOpen = true;
-
+app.use(express.json({ limit: "15mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-io.on("connection", (socket) => {
-  socket.isHost = false;
+const HOST_PASSWORD = process.env.HOST_PASSWORD || "thevisioncrew@1";
 
-  // Send only chat lock status — zero past history sent when joining or rejoining!
-  socket.emit("init", { audienceChatOpen });
+let stageMessages = [];
+let generalMessages = [];
+let audienceChatOpen = true;
 
-  socket.on("verify-host", (password, callback) => {
-    if (password === HOST_PASSWORD) {
-      socket.isHost = true;
-      callback({ ok: true });
-    } else {
-      callback({ ok: false });
-    }
+app.post("/api/verify-host", (req, res) => {
+  const ok = req.body && req.body.password === HOST_PASSWORD;
+  res.json({ ok });
+});
+
+app.get("/api/sync", (req, res) => {
+  const since = Number(req.query.since || 0);
+  res.json({
+    now: Date.now(),
+    audienceChatOpen,
+    stageMessages: stageMessages.filter((m) => m.ts > since),
+    generalMessages: generalMessages.filter((m) => m.ts > since),
+    stageIds: stageMessages.map((m) => m.id)
   });
+});
 
-  socket.on("logout-host", () => {
-    socket.isHost = false;
-  });
+app.post("/api/send", (req, res) => {
+  const { password, name, text, media } = req.body || {};
+  const isHost = password === HOST_PASSWORD;
+  const cleanText = (text || "").trim();
+  if (!cleanText && !media) return res.json({ ok: false });
 
-  socket.on("send-message", ({ name, text, media }) => {
-    const cleanText = (text || "").trim();
-    if (!cleanText && !media) return;
+  const msg = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    ts: Date.now(),
+    sender: isHost ? `${name || "Director RC"}` : name || "Attendee",
+    text: cleanText,
+    media: isHost ? media || null : null,
+    time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+  };
 
-    const msg = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      sender: socket.isHost ? `${name || "Director RC"} 👑` : name || "Attendee",
-      text: cleanText,
-      media: socket.isHost ? media || null : null,
-      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    };
+  if (isHost) {
+    stageMessages.push(msg);
+    if (stageMessages.length > 15) stageMessages.shift();
+  } else {
+    if (!audienceChatOpen) return res.json({ ok: false });
+    generalMessages.push(msg);
+    if (generalMessages.length > 100) generalMessages.shift();
+  }
+  res.json({ ok: true, msg });
+});
 
-    if (socket.isHost) {
-      io.emit("new-stage-msg", msg);
-    } else {
-      if (!audienceChatOpen) return;
-      io.emit("new-general", msg);
-    }
-  });
+app.post("/api/control", (req, res) => {
+  const { password, action, msgId, msg } = req.body || {};
+  if (password !== HOST_PASSWORD) return res.status(403).json({ ok: false });
 
-  socket.on("delete-stage-msg", (msgId) => {
-    if (!socket.isHost || !msgId) return;
-    io.emit("remove-stage-msg", msgId);
-  });
-
-  socket.on("toggle-audience-chat", () => {
-    if (!socket.isHost) return;
+  if (action === "delete-stage") {
+    stageMessages = stageMessages.filter((m) => m.id !== msgId);
+  } else if (action === "clear-stage") {
+    stageMessages = [];
+  } else if (action === "toggle-chat") {
     audienceChatOpen = !audienceChatOpen;
-    io.emit("chat-status", audienceChatOpen);
-  });
-
-  socket.on("promote-message", (msg) => {
-    if (!socket.isHost || !msg) return;
-    io.emit("new-stage-msg", {
+  } else if (action === "promote" && msg) {
+    stageMessages.push({
       ...msg,
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ts: Date.now(),
       sender: `Spotlight: ${msg.sender}`
     });
-  });
-
-  socket.on("clear-stage", () => {
-    if (!socket.isHost) return;
-    io.emit("clear-stage-all");
-  });
+  }
+  res.json({ ok: true, audienceChatOpen });
 });
 
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-  console.log(`Project Webinar Chat v2.0 live on http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  const PORT = process.env.PORT || 3000;
+  app.listen(PORT, () => console.log(`Project Webinar Chat live on http://localhost:${PORT}`));
+}
+
+module.exports = app;

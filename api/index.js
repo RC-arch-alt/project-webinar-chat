@@ -2,14 +2,20 @@
 const path = require("path");
 
 const app = express();
+const publicDir = path.join(process.cwd(), "public");
+
 app.use(express.json({ limit: "15mb" }));
-app.use(express.static(path.join(__dirname, "public")));
+app.use(express.static(publicDir));
 
 const HOST_PASSWORD = process.env.HOST_PASSWORD || "thevisioncrew@1";
 
 let stageMessages = [];
 let generalMessages = [];
 let audienceChatOpen = true;
+
+app.get("/", (req, res) => {
+  res.sendFile(path.join(publicDir, "index.html"));
+});
 
 app.post("/api/verify-host", (req, res) => {
   const ok = req.body && req.body.password === HOST_PASSWORD;
